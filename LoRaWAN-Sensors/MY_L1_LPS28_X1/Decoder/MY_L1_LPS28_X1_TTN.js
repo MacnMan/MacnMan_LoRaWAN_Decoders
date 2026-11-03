@@ -1,0 +1,315 @@
+// ===================================================================
+// MY_L1_LPS28_X1 — LPS28DFW Pressure & Temperature LoRaWAN node
+// TTN (The Things Network) Codec — same decodeUplink/encodeDownlink API as ChirpStack v4
+// UPLINK ports:   0x02 heartbeat, 0x03 multi-sample, 0x04 trigger, 0x05 boot,
+//                 0x10-0x15 config-ACK (echo of applied downlink)
+// DOWNLINK ports: 16 TXinterval, 17 ADR, 18 MsgType, 19 MSGINFO,
+//                 20 TrigCfg(+enable), 21 SampCfg(+enable)
+//   MSGINFO takes "sf" 7..12 (raw on the wire; firmware converts SF<->DR).
+// Values on the wire (2 bytes, big-endian):
+//   pressure    hPa x 10,  unsigned (e.g. 0x266D = 9837 -> 983.7 hPa)
+//   temperature degC x 100, signed  (e.g. 0x0A02 = 2562 -> 25.62 C)
+// param: 0 = pressure, 1 = temperature, 2 = both (sampling only)
+// Adds both UTC and IST (+5:30) timestamps on uplinks.
+// ===================================================================
+
+var IST_OFFSET = 19800;   // +5:30 in seconds
+
+// ---- helpers ----------------------------------------------------
+function u32(b, i) {                         // big-endian uint32
+  return ((b[i] << 24) | (b[i+1] << 16) | (b[i+2] << 8) | b[i+3]) >>> 0;
+}
+function u16(b, i) {                          // big-endian uint16
+  return (b[i] << 8) | b[i+1];
+}
+function s16(b, i) {                          // big-endian signed int16
+  var v = (b[i] << 8) | b[i+1];
+  return (v & 0x8000) ? v - 0x10000 : v;
+}
+function pad(n) { return ("0" + n).slice(-2); }
+
+// Pressure: raw uint16 x10 -> hPa (e.g. 9837 -> 983.7)
+function pressure(b, i) {
+  return u16(b, i) / 10;
+}
+// Temperature: raw int16 x100 -> degC (e.g. 2562 -> 25.62)
+function temperature(b, i) {
+  return s16(b, i) / 100;
+}
+// Trigger value/min/max: scale depends on the trigger's param
+function paramValue(param, b, i) {
+  return (param === 0) ? pressure(b, i) : temperature(b, i);
+}
+function paramName(param) {
+  return (param === 0) ? "pressure" :
+         (param === 1) ? "temperature" : "both";
+}
+
+// Build an ISO-like string with explicit offset suffix.
+function isoString(unixSec, offsetSec) {
+  var d = new Date((unixSec + offsetSec) * 1000);
+  var s = d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" +
+          pad(d.getUTCDate()) + "T" + pad(d.getUTCHours()) + ":" +
+          pad(d.getUTCMinutes()) + ":" + pad(d.getUTCSeconds());
+  return offsetSec === 0 ? s + "Z" : s + "+05:30";
+}
+
+// Build a deviceInfo object with the time fields + battery + fPort.
+function buildDeviceInfo(fPort, battery, unixUTC) {
+  return {
+    fPort:   fPort,
+    battery: battery,
+    unixUTC: unixUTC,
+    timeUTC: isoString(unixUTC, 0),
+    timeIST: isoString(unixUTC, IST_OFFSET)
+  };
+}
+
+// ===================================================================
+// UPLINK DECODER
+// ===================================================================
+function decodeUplink(input) {
+  var b = input.bytes;
+  var fPort = input.fPort;
+  var data = {};
+
+  // ============ PORT 0x05 : BOOT UPLINK #1 (device info) ============
+  if (fPort === 0x05) {
+    data.type = "boot";
+    data.deviceInfo = buildDeviceInfo(fPort, null, u32(b, 6));   // UTC at byte 6
+    delete data.deviceInfo.battery;                              // boot has no battery reading
+    data.deviceInfo["Firmware Version"] = b[0] + "." + b[1] + "." + b[2];   // "1.0.0"
+    data.deviceInfo["Hardware Version"] = b[3] + "." + b[4] + "." + b[5];   // "2.0.0"
+    return { data: data };
+  }
+
+  // ====== PORTS 0x10..0x15 : CONFIG ACK (echo of applied downlink) ======
+  // Device re-sends on the SAME port the downlink used, echoing the values
+  // now stored in EEPROM, then battery %. Numeric fields are shown as
+  // human-readable strings (ON/OFF, CONFIRMED/..., ENABLED/...).
+  if (fPort >= 0x10 && fPort <= 0x15) {
+    var ack = { appliedPort: fPort };
+
+    if (fPort === 0x10) {                    // interval u32 + batt
+      ack.feature  = "tx_interval";
+      ack.interval = u32(b, 0);
+      ack.battery  = b[4];
+
+    } else if (fPort === 0x11) {             // adr + batt
+      ack.feature = "adr";
+      ack.adr     = (b[0] === 1) ? "ON" : "OFF";
+      ack.battery = b[1];
+
+    } else if (fPort === 0x12) {             // msgtype + batt
+      ack.feature = "msg_type";
+      ack.msgtype = (b[0] === 1) ? "CONFIRMED" : "UNCONFIRMED";
+      ack.battery = b[1];
+
+    } else if (fPort === 0x13) {             // adr, SF, msgtype + batt
+      ack.feature = "msg_info";
+      ack.adr     = (b[0] === 1) ? "ON" : "OFF";
+      ack.sf      = b[1];                    // firmware echoes SF directly (7..12)
+      ack.msgtype = (b[2] === 1) ? "CONFIRMED" : "UNCONFIRMED";
+      ack.battery = b[3];
+
+    } else if (fPort === 0x14) {             // trig,param,min,max,ct,en + batt
+      ack.feature   = "trigger";
+      ack.trig      = b[0];
+      ack.param     = paramName(b[1]);
+      ack.min       = paramValue(b[1], b, 2);   // pressure x10 / temp x100
+      ack.max       = paramValue(b[1], b, 4);
+      ack.checktime = u16(b, 6);
+      ack.enable    = (b[8] === 1) ? "ENABLED" : "DISABLED";
+      ack.battery   = b[9];
+
+    } else {                                 // 0x15 param,count,en + batt
+      ack.feature = "sampling";
+      ack.param   = paramName(b[0]);
+      ack.count   = b[1];
+      ack.enable  = (b[2] === 1) ? "ENABLED" : "DISABLED";
+      ack.battery = b[3];
+    }
+
+    data.type = "config_ack";
+    data.configAck = ack;
+    return { data: data };
+  }
+
+  // ============ PORT 0x04 : TRIGGER ALARM / CLEAR (14 bytes, no header) ============
+  // [0]trigNum [1]param [2]event
+  // [3-4]value [5-6]min [7-8]max [9]battery [10-13]UTC
+  if (fPort === 0x04) {
+    data.type = "trigger";
+
+    // --- device info ---
+    data.deviceInfo = buildDeviceInfo(fPort, b[9], u32(b, 10));
+    data.deviceInfo.trigNum = b[0];                        // 1 or 2
+    data.deviceInfo.event   = (b[2] === 1) ? "ALARM" : "CLEAR";
+
+    // --- sensor info ---
+    data.sensorInfo = {
+      param: paramName(b[1]),
+      value: paramValue(b[1], b, 3),
+      min:   paramValue(b[1], b, 5),
+      max:   paramValue(b[1], b, 7)
+    };
+    return { data: data };
+  }
+
+  // ============ PORT 0x02 : SINGLE READING (heartbeat, 10 bytes) ============
+  // [0]error [1-2]pressure [3-4]temperature [5]battery [6-9]UTC
+  if (fPort === 0x02) {
+    var error = (b[0] === 1);
+    data.type = "heartbeat";
+
+    // --- device info ---
+    data.deviceInfo = buildDeviceInfo(fPort, b[5], u32(b, 6));
+
+    // --- sensor info ---
+    data.sensorInfo = {
+      pressure:    error ? "error" : pressure(b, 1),
+      temperature: error ? "error" : temperature(b, 3)
+    };
+    return { data: data };
+  }
+
+  // ============ PORT 0x03 : MULTI-SAMPLE BATCH (variable width) ============
+  // [0]count [1]param, then count samples (pressure and / or temperature,
+  // pressure first when both), then [battery] [UTC 4B]
+  if (fPort === 0x03) {
+    data.type = "sampling";
+
+    var count = b[0];
+    var param = b[1];                        // 0=pressure, 1=temp, 2=both
+
+    // walk the sample block first to locate battery + UTC at the end
+    var samples = [];
+    var idx = 2;
+    for (var n = 0; n < count; n++) {
+      var sObj = {};
+      if (param === 0) {
+        sObj.pressure    = pressure(b, idx);     idx += 2;
+      } else if (param === 1) {
+        sObj.temperature = temperature(b, idx);  idx += 2;
+      } else {
+        sObj.pressure    = pressure(b, idx);     idx += 2;
+        sObj.temperature = temperature(b, idx);  idx += 2;
+      }
+      samples.push(sObj);
+    }
+    var battery = b[idx];     idx += 1;      // battery after sample block
+    var unixUTC = u32(b, idx);               // one UTC stamp for the batch
+
+    // --- device info ---
+    data.deviceInfo = buildDeviceInfo(fPort, battery, unixUTC);
+
+    // --- sensor info ---
+    data.sensorInfo = {
+      param:   paramName(param),
+      count:   count,
+      samples: samples
+    };
+    return { data: data };
+  }
+
+  // ============ Unknown port ============
+  return {
+    data: { fPort: fPort },
+    warnings: ["Unknown fPort " + fPort]
+  };
+}
+
+// ===================================================================
+// DOWNLINK ENCODER — JSON -> bytes. Enqueue with matching fPort + "port".
+//   16 TXinterval, 17 ADR, 18 MsgType, 19 MSGINFO(adr+sf+msgtype),
+//   20 TrigCfg(+enable), 21 SampCfg(+enable)
+//   MSGINFO takes "sf" 7..12, sent RAW on the wire. The firmware converts
+//   SF<->DR (downlink path only); the codec does no rate math.
+//   TrigCfg min/max in real units: hPa for param 0 (sent x10),
+//   degC for param 1 (sent x100).
+// ===================================================================
+function encodeDownlink(input) {
+  var d = input.data;
+  // ChirpStack may not pass input.fPort into encodeDownlink reliably,
+  // so accept a "port" field in the JSON as the primary source.
+  var fport = (d && d.port !== undefined) ? d.port :
+              (d && d.fPort !== undefined) ? d.fPort : input.fPort;
+  var bytes = [];
+
+  switch (fport) {
+    case 16: // TX interval (seconds, 60..86400)
+      var s = d.interval >>> 0;
+      bytes = [(s>>24)&0xFF, (s>>16)&0xFF, (s>>8)&0xFF, s&0xFF];
+      break;
+
+    case 17: // ADR (0/1)
+      bytes = [d.adr & 0x01];
+      break;
+
+    case 18: // Msg type (0=unconf,1=conf)
+      bytes = [d.msgtype & 0x01];
+      break;
+
+    case 19: // MSGINFO: adr, SF(7..12), msgtype   (SF sent raw; firmware converts to DR)
+      var sfv;
+      if (d.sf !== undefined) {
+        sfv = d.sf & 0xFF;
+      } else {
+        sfv = 12 - (d.dr & 0xFF);            // fallback if caller still sends dr
+      }
+      if (sfv < 7)  sfv = 7;
+      if (sfv > 12) sfv = 12;                // clamp to valid IN865 SF range
+      bytes = [d.adr & 0x01, sfv & 0xFF, d.msgtype & 0x01];
+      break;
+
+    case 20: // Trigger config: trig,param,min,max,checktime,enable
+      var scale = ((d.param & 0xFF) === 0) ? 10 : 100;   // pressure x10, temp x100
+      var mn = Math.round(d.min * scale);
+      var mx = Math.round(d.max * scale);
+      var ct = d.checktime >>> 0;
+      bytes = [
+        d.trig & 0xFF, d.param & 0xFF,
+        (mn>>8)&0xFF, mn&0xFF,
+        (mx>>8)&0xFF, mx&0xFF,
+        (ct>>8)&0xFF, ct&0xFF,
+        d.enable & 0x01
+      ];
+      break;
+
+    case 21: // Sampling config: param, count, enable
+      bytes = [d.param & 0xFF, d.count & 0xFF, d.enable & 0x01];
+      break;
+
+    default:
+      return { bytes: [], fPort: fport, errors: ["unknown fPort " + fport] };
+  }
+  return { bytes: bytes, fPort: fport };
+}
+
+// ===================================================================
+// DOWNLINK DECODER — lets ChirpStack show queued downlinks back as JSON
+// (self-contained: no helpers, so the Encoder file can carry it alone)
+// ===================================================================
+function decodeDownlink(input) {
+  var b = input.bytes, p = input.fPort, o = {};
+  switch (p) {
+    case 16: o.interval = ((b[0]<<24)|(b[1]<<16)|(b[2]<<8)|b[3]) >>> 0; break;
+    case 17: o.adr = b[0]; break;
+    case 18: o.msgtype = b[0]; break;
+    case 19: o.adr=b[0]; o.sf=b[1]; o.msgtype=b[2]; break;    // wire carries SF
+    case 20:
+      o.trig=b[0]; o.param=b[1];
+      var mn = (b[2]<<8)|b[3], mx = (b[4]<<8)|b[5];
+      if (b[1] === 0) {                      // pressure: unsigned x10
+        o.min = mn / 10; o.max = mx / 10;
+      } else {                               // temperature: signed x100
+        if (mn & 0x8000) mn -= 0x10000;
+        if (mx & 0x8000) mx -= 0x10000;
+        o.min = mn / 100; o.max = mx / 100;
+      }
+      o.checktime=(b[6]<<8)|b[7]; o.enable=b[8];
+      break;
+    case 21: o.param=b[0]; o.count=b[1]; o.enable=b[2]; break;
+  }
+  return { data: o };
+}
