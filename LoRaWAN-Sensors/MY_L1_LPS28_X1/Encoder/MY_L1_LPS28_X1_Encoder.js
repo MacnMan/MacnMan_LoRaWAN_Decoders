@@ -4,9 +4,8 @@
 //   20 TrigCfg(+enable), 21 SampCfg(+enable)
 //   MSGINFO takes "sf" 7..12, sent RAW on the wire. The firmware converts
 //   SF<->DR (downlink path only); the codec does no rate math.
-//   TrigCfg min/max in real units: hPa for param 0 (sent x10),
-//   degC for param 1 (sent x100), cm for param 2 (sent x10).
-//   SampCfg param: 0 pressure, 1 temperature, 2 both, 3 level.
+//   TrigCfg param 0 = pressure (hPa), 1 = level (cm); min/max in real
+//   units, sent x10. SampCfg param: 0 pressure, 1 level, 2 both.
 // ===================================================================
 function encodeDownlink(input) {
   var d = input.data;
@@ -43,9 +42,8 @@ function encodeDownlink(input) {
       break;
 
     case 20: // Trigger config: trig,param,min,max,checktime,enable
-      var scale = ((d.param & 0xFF) === 1) ? 100 : 10;   // temp x100, pressure/level x10
-      var mn = Math.round(d.min * scale);
-      var mx = Math.round(d.max * scale);
+      var mn = Math.round(d.min * 10);       // hPa or cm, x10
+      var mx = Math.round(d.max * 10);
       var ct = d.checktime >>> 0;
       bytes = [
         d.trig & 0xFF, d.param & 0xFF,
@@ -79,14 +77,7 @@ function decodeDownlink(input) {
     case 19: o.adr=b[0]; o.sf=b[1]; o.msgtype=b[2]; break;    // wire carries SF
     case 20:
       o.trig=b[0]; o.param=b[1];
-      var mn = (b[2]<<8)|b[3], mx = (b[4]<<8)|b[5];
-      if (b[1] !== 1) {                      // pressure / level: unsigned x10
-        o.min = mn / 10; o.max = mx / 10;
-      } else {                               // temperature: signed x100
-        if (mn & 0x8000) mn -= 0x10000;
-        if (mx & 0x8000) mx -= 0x10000;
-        o.min = mn / 100; o.max = mx / 100;
-      }
+      o.min=((b[2]<<8)|b[3])/10; o.max=((b[4]<<8)|b[5])/10;   // hPa or cm
       o.checktime=(b[6]<<8)|b[7]; o.enable=b[8];
       break;
     case 21: o.param=b[0]; o.count=b[1]; o.enable=b[2]; break;
