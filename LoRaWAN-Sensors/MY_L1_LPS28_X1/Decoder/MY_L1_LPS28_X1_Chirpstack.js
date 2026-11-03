@@ -9,7 +9,10 @@
 // Values on the wire (2 bytes, big-endian):
 //   pressure    hPa x 10,  unsigned (e.g. 0x266D = 9837 -> 983.7 hPa)
 //   temperature degC x 100, signed  (e.g. 0x0A02 = 2562 -> 25.62 C)
-// param: 0 = pressure, 1 = temperature, 2 = both (sampling only)
+//   level       cm x 10,   unsigned (e.g. 0x01F7 = 503  -> 50.3 cm)
+// trigger param:  0 = pressure, 1 = temperature, 2 = level
+// sampling param: 0 = pressure, 1 = temperature, 2 = both (pressure +
+//                 temperature), 3 = level
 // Adds both UTC and IST (+5:30) timestamps on uplinks.
 // ===================================================================
 
@@ -36,13 +39,23 @@ function pressure(b, i) {
 function temperature(b, i) {
   return s16(b, i) / 100;
 }
+// Level: raw uint16 x10 -> cm (e.g. 503 -> 50.3)
+function level(b, i) {
+  return u16(b, i) / 10;
+}
 // Trigger value/min/max: scale depends on the trigger's param
 function paramValue(param, b, i) {
-  return (param === 0) ? pressure(b, i) : temperature(b, i);
+  return (param === 1) ? temperature(b, i) :
+         (param === 2) ? level(b, i) : pressure(b, i);
 }
-function paramName(param) {
+function paramName(param) {                  // trigger param
   return (param === 0) ? "pressure" :
-         (param === 1) ? "temperature" : "both";
+         (param === 1) ? "temperature" : "level";
+}
+function sampName(param) {                   // sampling param
+  return (param === 0) ? "pressure" :
+         (param === 1) ? "temperature" :
+         (param === 3) ? "level" : "both";
 }
 
 // Build an ISO-like string with explicit offset suffix.
@@ -124,7 +137,7 @@ function decodeUplink(input) {
 
     } else {                                 // 0x15 param,count,en + batt
       ack.feature = "sampling";
-      ack.param   = paramName(b[0]);
+      ack.param   = sampName(b[0]);
       ack.count   = b[1];
       ack.enable  = (b[2] === 1) ? "ENABLED" : "DISABLED";
       ack.battery = b[3];
@@ -156,38 +169,41 @@ function decodeUplink(input) {
     return { data: data };
   }
 
-  // ============ PORT 0x02 : SINGLE READING (heartbeat, 10 bytes) ============
-  // [0]error [1-2]pressure [3-4]temperature [5]battery [6-9]UTC
+  // ============ PORT 0x02 : SINGLE READING (heartbeat, 12 bytes) ============
+  // [0]error [1-2]pressure [3-4]temperature [5-6]level [7]battery [8-11]UTC
   if (fPort === 0x02) {
     var error = (b[0] === 1);
     data.type = "heartbeat";
 
     // --- device info ---
-    data.deviceInfo = buildDeviceInfo(fPort, b[5], u32(b, 6));
+    data.deviceInfo = buildDeviceInfo(fPort, b[7], u32(b, 8));
 
     // --- sensor info ---
     data.sensorInfo = {
       pressure:    error ? "error" : pressure(b, 1),
-      temperature: error ? "error" : temperature(b, 3)
+      temperature: error ? "error" : temperature(b, 3),
+      level:       error ? "error" : level(b, 5)
     };
     return { data: data };
   }
 
   // ============ PORT 0x03 : MULTI-SAMPLE BATCH (variable width) ============
   // [0]count [1]param, then count samples (pressure and / or temperature,
-  // pressure first when both), then [battery] [UTC 4B]
+  // pressure first when both, or level), then [battery] [UTC 4B]
   if (fPort === 0x03) {
     data.type = "sampling";
 
     var count = b[0];
-    var param = b[1];                        // 0=pressure, 1=temp, 2=both
+    var param = b[1];                        // 0=pressure, 1=temp, 2=both, 3=level
 
     // walk the sample block first to locate battery + UTC at the end
     var samples = [];
     var idx = 2;
     for (var n = 0; n < count; n++) {
       var sObj = {};
-      if (param === 0) {
+      if (param === 3) {
+        sObj.level       = level(b, idx);        idx += 2;
+      } else if (param === 0) {
         sObj.pressure    = pressure(b, idx);     idx += 2;
       } else if (param === 1) {
         sObj.temperature = temperature(b, idx);  idx += 2;
@@ -205,7 +221,7 @@ function decodeUplink(input) {
 
     // --- sensor info ---
     data.sensorInfo = {
-      param:   paramName(param),
+      param:   sampName(param),
       count:   count,
       samples: samples
     };
@@ -226,7 +242,8 @@ function decodeUplink(input) {
 //   MSGINFO takes "sf" 7..12, sent RAW on the wire. The firmware converts
 //   SF<->DR (downlink path only); the codec does no rate math.
 //   TrigCfg min/max in real units: hPa for param 0 (sent x10),
-//   degC for param 1 (sent x100).
+//   degC for param 1 (sent x100), cm for param 2 (sent x10).
+//   SampCfg param: 0 pressure, 1 temperature, 2 both, 3 level.
 // ===================================================================
 function encodeDownlink(input) {
   var d = input.data;
@@ -263,7 +280,7 @@ function encodeDownlink(input) {
       break;
 
     case 20: // Trigger config: trig,param,min,max,checktime,enable
-      var scale = ((d.param & 0xFF) === 0) ? 10 : 100;   // pressure x10, temp x100
+      var scale = ((d.param & 0xFF) === 1) ? 100 : 10;   // temp x100, pressure/level x10
       var mn = Math.round(d.min * scale);
       var mx = Math.round(d.max * scale);
       var ct = d.checktime >>> 0;
@@ -300,7 +317,7 @@ function decodeDownlink(input) {
     case 20:
       o.trig=b[0]; o.param=b[1];
       var mn = (b[2]<<8)|b[3], mx = (b[4]<<8)|b[5];
-      if (b[1] === 0) {                      // pressure: unsigned x10
+      if (b[1] !== 1) {                      // pressure / level: unsigned x10
         o.min = mn / 10; o.max = mx / 10;
       } else {                               // temperature: signed x100
         if (mn & 0x8000) mn -= 0x10000;
