@@ -32,6 +32,8 @@
 //   level     cm  x 10  (e.g. 0x01F7 = 503  -> 50.3 cm)
 // trigger param:  0 = pressure, 1 = level
 // sampling param: 0 = pressure, 1 = level, 2 = both (pressure + level)
+// Units in the decoded JSON: pressure in hPa, level in cm. Heartbeat and
+// sampling carry them in sensorInfo.units, triggers in sensorInfo.unit.
 // Adds both UTC and IST (+5:30) timestamps on uplinks.
 // ===================================================================
 
@@ -52,6 +54,16 @@ function val1(b, i) {
 }
 function paramName(param) {                  // trigger param
   return (param === 0) ? "pressure" : "level";
+}
+function paramUnit(param) {                  // unit of a trigger param
+  return (param === 0) ? "hPa" : "cm";
+}
+// Units of the values a frame carries (heartbeat / sampling)
+function unitsFor(withPressure, withLevel) {
+  var u = {};
+  if (withPressure) u.pressure = "hPa";
+  if (withLevel)    u.level    = "cm";
+  return u;
 }
 function sampName(param) {                   // sampling param
   return (param === 0) ? "pressure" :
@@ -131,6 +143,7 @@ function Decode(fPort, bytes) {
       ack.param     = paramName(b[1]);
       ack.min       = val1(b, 2);            // hPa or cm, x10
       ack.max       = val1(b, 4);
+      ack.unit      = paramUnit(b[1]);
       ack.checktime = u16(b, 6);
       ack.enable    = (b[8] === 1) ? "ENABLED" : "DISABLED";
       ack.battery   = b[9];
@@ -164,7 +177,8 @@ function Decode(fPort, bytes) {
       param: paramName(b[1]),
       value: val1(b, 3),
       min:   val1(b, 5),
-      max:   val1(b, 7)
+      max:   val1(b, 7),
+      unit:  paramUnit(b[1])                 // "hPa" or "cm"
     };
     return data;
   }
@@ -181,7 +195,8 @@ function Decode(fPort, bytes) {
     // --- sensor info ---
     data.sensorInfo = {
       pressure: error ? "error" : val1(b, 1),
-      level:    error ? "error" : val1(b, 3)
+      level:    error ? "error" : val1(b, 3),
+      units:    unitsFor(true, true)         // { pressure: "hPa", level: "cm" }
     };
     return data;
   }
@@ -218,6 +233,7 @@ function Decode(fPort, bytes) {
     data.sensorInfo = {
       param:   sampName(param),
       count:   count,
+      units:   unitsFor(param !== 1, param !== 0),
       samples: samples
     };
     return data;

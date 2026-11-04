@@ -28,7 +28,7 @@ Each platform file holds both the uplink decoder and the downlink encoder.
 
 The FPort tells the frame type. All multi-byte values are big-endian (MSB first). Most uplinks end with the battery level and the UTC time; downlinks carry the DATA only.
 
-Values: **pressure** in hPa and **level** in cm are both sent as uint16 × 10 (0.1 steps).
+Values: **pressure** in hPa and **level** in cm are both sent as uint16 × 10 (0.1 steps). The decoded JSON names the unit next to the values: `sensorInfo.units` in heartbeat and sampling frames (`{ "pressure": "hPa", "level": "cm" }`), `unit` in trigger frames and trigger Config ACKs.
 
 Level is the liquid height above the sensor: (pressure − zero-level pressure) ÷ (density × g), water by default (1 hPa ≈ 1.02 cm). Set the zero with the `AT+LEVELZERO` command while the sensor is at the bottom of the empty tank; until then the first reading after power-on counts as 0 cm.
 
@@ -75,7 +75,11 @@ Put the FPort in the JSON as `"port"` and send the downlink on the same FPort.
         "timeUTC": "2026-09-30T10:00:00Z",
         "timeIST": "2026-09-30T15:30:00+05:30"
     },
-    "sensorInfo": { "pressure": 983.7, "level": 50.3 }
+    "sensorInfo": {
+        "pressure": 983.7,
+        "level": 50.3,
+        "units": { "pressure": "hPa", "level": "cm" }
+    }
 }
 
 // FPort 3: 03 02 266D01F7 266F01F9 267101FB 61 6ABCDDA0
@@ -91,6 +95,7 @@ Put the FPort in the JSON as `"port"` and send the downlink on the same FPort.
     "sensorInfo": {
         "param": "both",
         "count": 3,
+        "units": { "pressure": "hPa", "level": "cm" },
         "samples": [
             { "pressure": 983.7, "level": 50.3 },
             { "pressure": 983.9, "level": 50.5 },
@@ -112,6 +117,7 @@ Put the FPort in the JSON as `"port"` and send the downlink on the same FPort.
     "sensorInfo": {
         "param": "level",
         "count": 3,
+        "units": { "level": "cm" },
         "samples": [
             { "level": 50.3 },
             { "level": 50.5 },
@@ -132,7 +138,7 @@ Put the FPort in the JSON as `"port"` and send the downlink on the same FPort.
         "trigNum": 1,
         "event": "ALARM"
     },
-    "sensorInfo": { "param": "pressure", "value": 1015.3, "min": 950, "max": 1010 }
+    "sensorInfo": { "param": "pressure", "value": 1015.3, "min": 950, "max": 1010, "unit": "hPa" }
 }
 
 // FPort 4: 02 01 00 0384 0064 05DC 5A 6ABCDDA0
@@ -147,7 +153,7 @@ Put the FPort in the JSON as `"port"` and send the downlink on the same FPort.
         "trigNum": 2,
         "event": "CLEAR"
     },
-    "sensorInfo": { "param": "level", "value": 90, "min": 10, "max": 150 }
+    "sensorInfo": { "param": "level", "value": 90, "min": 10, "max": 150, "unit": "cm" }
 }
 
 // FPort 5: 010000 020000 0000000C   (clock not synced yet: 12 s after start-up)
@@ -173,6 +179,7 @@ Put the FPort in the JSON as `"port"` and send the downlink on the same FPort.
         "param": "pressure",
         "min": 950,
         "max": 1010,
+        "unit": "hPa",
         "checktime": 60,
         "enable": "ENABLED",
         "battery": 98
