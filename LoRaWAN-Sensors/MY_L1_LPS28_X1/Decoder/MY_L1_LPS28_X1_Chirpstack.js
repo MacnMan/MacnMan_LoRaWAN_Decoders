@@ -2,9 +2,9 @@
 // MY_L1_LPS28_X1 — LPS28DFW Pressure, Liquid Level & Temperature LoRaWAN node
 // ChirpStack v4 Codec (decodeUplink / encodeDownlink / decodeDownlink)
 // UPLINK ports:   0x02 heartbeat, 0x03 multi-sample, 0x04 trigger, 0x05 boot,
-//                 0x10-0x15 config-ACK (echo of applied downlink)
+//                 0x10-0x15, 0x18 config-ACK (echo of applied downlink)
 // DOWNLINK ports: 16 TXinterval, 17 ADR, 18 MsgType, 19 MSGINFO,
-//                 20 TrigCfg(+enable), 21 SampCfg(+enable)
+//                 20 TrigCfg(+enable), 21 SampCfg(+enable), 24 NewBattery(0x64)
 //   MSGINFO takes "sf" 7..12 (raw on the wire; firmware converts SF<->DR).
 // Values on the wire (2 bytes, big-endian):
 //   pressure    hPa x 10,   unsigned (e.g. 0x266D = 9837 -> 983.7 hPa)
@@ -104,6 +104,14 @@ function decodeUplink(input) {
     delete data.deviceInfo.battery;                              // boot has no battery reading
     data.deviceInfo["Firmware Version"] = b[0] + "." + b[1] + "." + b[2];   // "1.0.0"
     data.deviceInfo["Hardware Version"] = b[3] + "." + b[4] + "." + b[5];   // "2.0.0"
+    return { data: data };
+  }
+
+  // ====== PORT 0x18 : NEW-BATTERY ACK (reply to the FPort 24 downlink) ======
+  // One byte: the battery % now stored - 100 right after the reset.
+  if (fPort === 0x18) {
+    data.type = "config_ack";
+    data.configAck = { appliedPort: fPort, feature: "battery_reset", battery: b[0] };
     return { data: data };
   }
 
@@ -255,7 +263,7 @@ function decodeUplink(input) {
 // ===================================================================
 // DOWNLINK ENCODER — JSON -> bytes. Enqueue with matching fPort + "port".
 //   16 TXinterval, 17 ADR, 18 MsgType, 19 MSGINFO(adr+sf+msgtype),
-//   20 TrigCfg(+enable), 21 SampCfg(+enable)
+//   20 TrigCfg(+enable), 21 SampCfg(+enable), 24 NewBattery(0x64)
 //   MSGINFO takes "sf" 7..12, sent RAW on the wire. The firmware converts
 //   SF<->DR (downlink path only); the codec does no rate math.
 //   TrigCfg param 0 = pressure (hPa), 1 = level (cm), 2 = temperature (degC);
@@ -314,6 +322,13 @@ function encodeDownlink(input) {
       bytes = [d.param & 0xFF, d.count & 0xFF, d.enable & 0x01];
       break;
 
+    case 24: // New battery: battery level back to 100 % (payload 0x64 only)
+      if (d.battery !== undefined && d.battery !== 100) {
+        return { bytes: [], fPort: fport, errors: ["port 24: battery must be 100"] };
+      }
+      bytes = [0x64];
+      break;
+
     default:
       return { bytes: [], fPort: fport, errors: ["unknown fPort " + fport] };
   }
@@ -344,6 +359,7 @@ function decodeDownlink(input) {
       o.checktime=(b[6]<<8)|b[7]; o.enable=b[8];
       break;
     case 21: o.param=b[0]; o.count=b[1]; o.enable=b[2]; break;
+    case 24: o.battery = b[0]; break;                        // 0x64 = 100 %
   }
   return { data: o };
 }

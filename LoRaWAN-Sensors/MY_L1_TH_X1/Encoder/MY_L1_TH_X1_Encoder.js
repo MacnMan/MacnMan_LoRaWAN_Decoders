@@ -1,7 +1,7 @@
 // ===================================================================
 // DOWNLINK ENCODER — JSON -> bytes. Enqueue with matching fPort + "port".
 //   16 TXinterval, 17 ADR, 18 MsgType, 19 MSGINFO(adr+sf+msgtype),
-//   20 TrigCfg(+enable), 21 SampCfg(+enable)
+//   20 TrigCfg(+enable), 21 SampCfg(+enable), 24 NewBattery(0x64)
 //   MSGINFO takes "sf" 7..12, sent RAW on the wire. The firmware converts
 //   SF<->DR (downlink path only); the codec does no rate math.
 //   (standalone DR removed; set SF via MSGINFO on port 19)
@@ -57,6 +57,13 @@ function encodeDownlink(input) {
       bytes = [d.param & 0xFF, d.count & 0xFF, d.enable & 0x01];
       break;
 
+    case 24: // New battery: battery level back to 100 % (payload 0x64 only)
+      if (d.battery !== undefined && d.battery !== 100) {
+        return { bytes: [], fPort: fport, errors: ["port 24: battery must be 100"] };
+      }
+      bytes = [0x64];
+      break;
+
     default:
       return { bytes: [], fPort: fport, errors: ["unknown fPort " + fport] };
   }
@@ -79,6 +86,7 @@ function decodeDownlink(input) {
       o.checktime=(b[6]<<8)|b[7]; o.enable=b[8];
       break;
     case 21: o.param=b[0]; o.count=b[1]; o.enable=b[2]; break;
+    case 24: o.battery = b[0]; break;                        // 0x64 = 100 %
   }
   return { data: o };
 }

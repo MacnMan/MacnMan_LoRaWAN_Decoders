@@ -16,6 +16,7 @@
 //     19 {"port":19,"adr":1,"sf":7,"msgtype":1}
 //     20 {"port":20,"trig":1,"param":0,"min":2.2,"max":6.6,"checktime":30,"enable":1}
 //     21 {"port":21,"param":0,"count":2,"enable":1}
+//     24 {"port":24,"battery":100}   // new battery -> 100 %
 // ===================================================================
 function encodeDownlink(input) {
   var d = input.data || {};
@@ -55,6 +56,12 @@ function encodeDownlink(input) {
     case 21:
       bytes = [d.param & 0xFF, d.count & 0xFF, d.enable & 1];
       if (d.interval !== undefined) { bytes = bytes.concat(u16b(d.interval & 0xFFFF)); }
+      break;
+    case 24: // New battery: battery level back to 100 % (payload 0x64 only)
+      if (d.battery !== undefined && d.battery !== 100) {
+        return { bytes: [], fPort: port, errors: ["port 24: battery must be 100"] };
+      }
+      bytes = [0x64];
       break;
     default:
       return { bytes: [], fPort: port, errors: ["unknown downlink port " + port] };

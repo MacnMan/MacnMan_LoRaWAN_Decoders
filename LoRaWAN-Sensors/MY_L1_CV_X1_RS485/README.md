@@ -35,7 +35,7 @@ The FPort tells the frame type. All multi-byte values are big-endian (MSB first)
 |   CHANNEL   |    FPORT    | LENGTH | DESCRIPTION                                                                                                                                                                                                         |
 | :---------: | :---------: | :----: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Device Info |    0x05     |   10   | firmware_version(3B) + hardware_version(3B) + utc(4B)<br/>firmware_version, e.g. 010000 -> v1.0.0<br/>hardware_version, e.g. 020000 -> v2.0.0<br/>sent once after every join; the time in this frame may not be synced yet |
-| Config ACK  | 0x10 - 0x15 | 2 - 11 | setting(N bytes) + battery(1B)<br/>sent on the same FPort as the downlink, with the setting now stored (same bytes as the [Downlink](#downlink) command)<br/>FPort 20 adds source(1B) before the battery<br/>FPort 21 adds source(1B) + interval(2B) before the battery<br/>source, values: (0: RS485, 1: analog) |
+| Config ACK  | 0x10 - 0x15, 0x18 | 1 - 11 | setting(N bytes) + battery(1B)<br/>sent on the same FPort as the downlink, with the setting now stored (same bytes as the [Downlink](#downlink) command)<br/>FPort 20 adds source(1B) before the battery<br/>FPort 21 adds source(1B) + interval(2B) before the battery<br/>source, values: (0: RS485, 1: analog)<br/>0x18: battery(1B) only - 100 after the [New Battery](#downlink) downlink |
 
 ### Telemetry
 
@@ -81,6 +81,7 @@ Put the FPort in the JSON as `"port"` and send the downlink on the same FPort.
 |    Message Info    | 0x13 (19) |   3    | adr(1B) + sf(1B) + msgtype(1B)<br/>sf, range: 7 - 12, used when ADR is off (DR = 12 - SF)<br/>the device restarts to apply                                                                                                                                    |
 |      Trigger       | 0x14 (20) |   9    | trig(1B) + param(1B) + min(2B) + max(2B) + checktime(2B) + enable(1B)<br/>trig, values: (1, 2)<br/>param, values: (0: field 1 / channel A, 1: field 2 / channel B)<br/>min, max: int16, value × 100<br/>checktime, unit: s, range: 30 - 65535<br/>enable, values: (0: off, 1: on) |
 |      Sampling      | 0x15 (21) | 3 / 5  | param(1B) + count(1B) + enable(1B) + interval(2B, optional)<br/>param, values: (0: field 1 / channel A, 1: field 2 / channel B, 2: both)<br/>count, range: 2 - 12<br/>enable, values: (0: off, 1: on)<br/>interval, unit: s, range: 30 - 3600                    |
+|    New Battery     | 0x18 (24) |   1    | battery(1B)<br/>battery, value: 100 (0x64) only, any other value is ignored<br/>sets the battery level back to 100 % after the battery has been replaced; reboots and factory resets keep the battery level |
 
 ### Modbus
 
@@ -269,6 +270,16 @@ FPorts 13, 9 and 8 talk to the slave at once and do not switch on the sensor pow
     }
 }
 
+// FPort 24: 64
+{
+    "type": "config_ack",
+    "configAck": {
+        "appliedPort": 24,
+        "feature": "battery_reset",
+        "battery": 100
+    }
+}
+
 // FPort 10: 02 02 0A 00 01 01 03 01 04 02 0BB9 6ABCDDA0
 {
     "type": "modbus_ack",
@@ -366,6 +377,9 @@ FPorts 13, 9 and 8 talk to the slave at once and do not switch on the sensor pow
 
 // FPort 21: 020601012C
 { "port": 21, "param": 2, "count": 6, "enable": 1, "interval": 300 }
+
+// FPort 24: 64
+{ "port": 24, "battery": 100 }
 
 // FPort 10: 0101030104020BB9
 { "port": 10, "index": 1, "slaveId": 1, "fc": 3, "enable": 1, "dataType": 4, "numParams": 2, "address": 3001 }

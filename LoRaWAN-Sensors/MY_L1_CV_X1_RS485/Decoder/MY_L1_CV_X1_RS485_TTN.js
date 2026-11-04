@@ -2,13 +2,13 @@
 // TTN (The Things Network) Codec - MacSync_LBS_STD_X1 RS485 / ANALOG node
 // Same decodeUplink / encodeDownlink API as ChirpStack v4.
 // UPLINK ports: 0x02 heartbeat (RS485 or analog), 0x03 sampling,
-//               0x04 trigger, 0x05 boot, 0x10-0x15 config-ACK,
+//               0x04 trigger, 0x05 boot, 0x10-0x15, 0x18 config-ACK,
 //               8/9/10/12/13/15 RS485/Modbus downlink replies
 // DOWNLINK ports (encodeDownlink):
 //   Modbus : 8 coil-write, 9 reg-write, 10 field-config, 12 baud,
 //            13 reg-read, 15 field-read
 //   Config : 16 tx-interval, 17 adr, 18 msgtype, 19 msginfo,
-//            20 trigger, 21 sampling
+//            20 trigger, 21 sampling, 24 new battery
 // Output shape:
 //   type       : heartbeat | sampling | trigger | boot | config_ack | modbus_ack
 //   deviceInfo : { fPort, source, battery, unixUTC, timeUTC, timeIST, ... }
@@ -241,6 +241,13 @@ function decodeUplink(input) {
     return { data: data };
   }
 
+  // ---------- Port 0x18 : new-battery ACK (reply to FPort 24) ----------
+  if (fPort === 0x18) {
+    data.type = "config_ack";
+    data.configAck = { appliedPort: fPort, feature: "battery_reset", battery: b[0] };
+    return { data: data };
+  }
+
   // ---------- Ports 0x10-0x15 : config ACK (echo) ----------
   if (fPort >= 0x10 && fPort <= 0x15) {
     var ack = { appliedPort: fPort };
@@ -353,6 +360,7 @@ function decodeUplink(input) {
 //     19 {"port":19,"adr":1,"sf":7,"msgtype":1}
 //     20 {"port":20,"trig":1,"param":0,"min":2.2,"max":6.6,"checktime":30,"enable":1}
 //     21 {"port":21,"param":0,"count":2,"enable":1}
+//     24 {"port":24,"battery":100}   // new battery -> 100 %
 // ===================================================================
 function encodeDownlink(input) {
   var d = input.data || {};
@@ -392,6 +400,12 @@ function encodeDownlink(input) {
     case 21:
       bytes = [d.param & 0xFF, d.count & 0xFF, d.enable & 1];
       if (d.interval !== undefined) { bytes = bytes.concat(u16b(d.interval & 0xFFFF)); }
+      break;
+    case 24: // New battery: battery level back to 100 % (payload 0x64 only)
+      if (d.battery !== undefined && d.battery !== 100) {
+        return { bytes: [], fPort: port, errors: ["port 24: battery must be 100"] };
+      }
+      bytes = [0x64];
       break;
     default:
       return { bytes: [], fPort: port, errors: ["unknown downlink port " + port] };

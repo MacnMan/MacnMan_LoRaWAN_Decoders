@@ -37,7 +37,7 @@ Level is the liquid height above the sensor: (pressure − zero-level pressure) 
 |   CHANNEL   |    FPORT    | LENGTH | DESCRIPTION                                                                                                                                                                                                         |
 | :---------: | :---------: | :----: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Device Info |    0x05     |   10   | firmware_version(3B) + hardware_version(3B) + utc(4B)<br/>firmware_version, e.g. 010000 -> v1.0.0<br/>hardware_version, e.g. 020000 -> v2.0.0<br/>sent once after every join; the time in this frame may not be synced yet |
-| Config ACK  | 0x10 - 0x15 | 2 - 10 | setting(N bytes) + battery(1B)<br/>sent on the same FPort as the downlink, with the setting now stored (same bytes as the [Downlink](#downlink) command)                                                              |
+| Config ACK  | 0x10 - 0x15, 0x18 | 1 - 10 | setting(N bytes) + battery(1B)<br/>sent on the same FPort as the downlink, with the setting now stored (same bytes as the [Downlink](#downlink) command)<br/>0x18: battery(1B) only - 100 after the [New Battery](#downlink) downlink |
 
 ### Telemetry
 
@@ -59,6 +59,7 @@ Put the FPort in the JSON as `"port"` and send the downlink on the same FPort.
 |    Message Info    | 0x13 (19) |   3    | adr(1B) + sf(1B) + msgtype(1B)<br/>sf, range: 7 - 12, used when ADR is off (DR = 12 - SF)<br/>the device restarts to apply                                                                                                   |
 |      Trigger       | 0x14 (20) |   9    | trig(1B) + param(1B) + min(2B) + max(2B) + checktime(2B) + enable(1B)<br/>trig, values: (1, 2)<br/>param, values: (0: pressure, 1: level, 2: temperature)<br/>min, max: pressure hPa × 10 (range 260 - 1260 hPa), level cm × 10 (range 0 - 1019.7 cm), temperature °C × 100 (range -30 - 80 °C)<br/>checktime, unit: s, range: 5 - 65535<br/>enable, values: (0: off, 1: on) |
 |      Sampling      | 0x15 (21) |   3    | param(1B) + count(1B) + enable(1B)<br/>param, values: (0: pressure, 1: level, 2: both = pressure + level, 3: temperature)<br/>count, range: 2 - 12<br/>enable, values: (0: off, 1: on)                                                                       |
+|    New Battery     | 0x18 (24) |   1    | battery(1B)<br/>battery, value: 100 (0x64) only, any other value is ignored<br/>sets the battery level back to 100 % after the battery has been replaced; reboots and factory resets keep the battery level |
 
 ## Example
 
@@ -214,6 +215,16 @@ Put the FPort in the JSON as `"port"` and send the downlink on the same FPort.
         "battery": 98
     }
 }
+
+// FPort 24: 64
+{
+    "type": "config_ack",
+    "configAck": {
+        "appliedPort": 24,
+        "feature": "battery_reset",
+        "battery": 100
+    }
+}
 ```
 
 ### Downlink
@@ -248,4 +259,7 @@ Put the FPort in the JSON as `"port"` and send the downlink on the same FPort.
 
 // FPort 21: 030601
 { "port": 21, "param": 3, "count": 6, "enable": 1 }
+
+// FPort 24: 64
+{ "port": 24, "battery": 100 }
 ```

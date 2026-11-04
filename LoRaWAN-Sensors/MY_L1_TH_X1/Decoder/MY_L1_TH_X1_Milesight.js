@@ -23,9 +23,9 @@
 // UTC + IST timestamps) are identical to the ChirpStack v4 codec.
 //
 // UPLINK ports:   0x02 heartbeat, 0x03 multi-sample, 0x04 trigger,
-//                 0x05 boot, 0x10-0x15 config-ACK (echo of downlink)
+//                 0x05 boot, 0x10-0x15, 0x18 config-ACK (echo of downlink)
 // DOWNLINK ports: 16 TXinterval, 17 ADR, 18 MsgType, 19 MSGINFO,
-//                 20 TrigCfg(+enable), 21 SampCfg(+enable)
+//                 20 TrigCfg(+enable), 21 SampCfg(+enable), 24 NewBattery(0x64)
 //   NOTE: standalone DR port removed. DR is set only via MSGINFO (19).
 //   MSGINFO takes "sf" 7..12 (raw on the wire; firmware converts
 //   SF<->DR on the downlink path).
@@ -83,6 +83,14 @@ function Decode(fPort, bytes) {
     delete data.deviceInfo.battery;                              // boot has no battery reading
     data.deviceInfo["Firmware Version"] = b[0] + "." + b[1] + "." + b[2];   // "1.0.0"
     data.deviceInfo["Hardware Version"] = b[3] + "." + b[4] + "." + b[5];   // "2.0.0"
+    return data;
+  }
+
+  // ====== PORT 0x18 : NEW-BATTERY ACK (reply to the FPort 24 downlink) ======
+  // One byte: the battery % now stored - 100 right after the reset.
+  if (fPort === 0x18) {
+    data.type = "config_ack";
+    data.configAck = { appliedPort: fPort, feature: "battery_reset", battery: b[0] };
     return data;
   }
 
@@ -226,7 +234,7 @@ function Decode(fPort, bytes) {
 // DOWNLINK ENCODER  (Milesight / ChirpStack v3 entry point)
 // JSON -> bare byte array (no { bytes, fPort } wrapper).
 //   16 TXinterval, 17 ADR, 18 MsgType, 19 MSGINFO(adr+sf+msgtype),
-//   20 TrigCfg(+enable), 21 SampCfg(+enable)
+//   20 TrigCfg(+enable), 21 SampCfg(+enable), 24 NewBattery(0x64)
 //   MSGINFO takes "sf" 7..12, sent RAW on the wire; the firmware
 //   converts SF<->DR on the downlink path. The codec does no rate math.
 //
@@ -291,6 +299,13 @@ function Encode(fPort, obj) {
       bytes = [d.param & 0xFF, d.count & 0xFF, d.enable & 0x01];
       break;
 
+    case 24: // New battery: battery level back to 100 % (payload 0x64 only)
+      if (d.battery !== undefined && d.battery !== 100) {
+        return [];                             // only 0x64 is accepted
+      }
+      bytes = [0x64];
+      break;
+
     default:
       bytes = [];                            // unknown port -> send nothing
       break;
@@ -307,4 +322,5 @@ function Encode(fPort, obj) {
 //   fPort 20  T1, temperature, 20.00..30.00 C,
 //             checktime 60 s, ENABLED ............. 010007D00BB8003C01
 //   fPort 21  both params, 5 samples, ENABLED ..... 020501
+//   fPort 24  new battery -> 100 % ................ 64
 // -------------------------------------------------------------------
