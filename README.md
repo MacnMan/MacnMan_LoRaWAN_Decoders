@@ -11,7 +11,7 @@ Product documentation and datasheets: [macnman.com/docs](https://macnman.com/doc
 | RS485 & Analog to LoRaWAN Converter | MY-L1-CV-X1 | [LoRaWAN-Sensors/MY_L1_CV_X1_RS485](LoRaWAN-Sensors/MY_L1_CV_X1_RS485) |
 | RS485 & Analog to LoRaWAN Converter (DC powered) | MY-L3-CV-X1 | [LoRaWAN-Sensors/MY_L3_CV_X1_RS485](LoRaWAN-Sensors/MY_L3_CV_X1_RS485) |
 | Temperature & Humidity Sensor | MY-L1-TH-X1 | [LoRaWAN-Sensors/MY_L1_TH_X1](LoRaWAN-Sensors/MY_L1_TH_X1) |
-| Pressure & Level Sensor | MY-L1-LPS28-X1 | [LoRaWAN-Sensors/MY_L1_LPS28_X1](LoRaWAN-Sensors/MY_L1_LPS28_X1) |
+| Pressure, Level & Temperature Sensor | MY-L1-LPS28-X1 | [LoRaWAN-Sensors/MY_L1_LPS28_X1](LoRaWAN-Sensors/MY_L1_LPS28_X1) |
 | CO2, Temperature & Humidity Sensor | MY-L1-CO2-X1 | [LoRaWAN-Sensors/MY-L1-CO2-X1](LoRaWAN-Sensors/MY-L1-CO2-X1) |
 | Soil pH Sensor | MY-L1-SPH-X1 | [LoRaWAN-Sensors/MY-L1-SPH-X1](LoRaWAN-Sensors/MY-L1-SPH-X1) |
 | LoRaWAN Relay Controller | MS-L5-CT-X1 | [LoRaWAN-Controllers/MS_L5_CT_X1](LoRaWAN-Controllers/MS_L5_CT_X1) |
