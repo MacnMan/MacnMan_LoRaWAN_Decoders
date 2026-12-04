@@ -15,6 +15,7 @@ Product documentation and datasheets: [macnman.com/docs](https://macnman.com/doc
 | CO2, Temperature & Humidity Sensor | MY-L1-CO2-X1 | [LoRaWAN-Sensors/MY-L1-CO2-X1](LoRaWAN-Sensors/MY-L1-CO2-X1) |
 | Soil pH Sensor | MY-L1-SPH-X1 | [LoRaWAN-Sensors/MY-L1-SPH-X1](LoRaWAN-Sensors/MY-L1-SPH-X1) |
 | LoRaWAN Relay Controller | MS-L5-CT-X1 | [LoRaWAN-Controllers/MS_L5_CT_X1](LoRaWAN-Controllers/MS_L5_CT_X1) |
+| LoRaWAN Relay Controller (8 relays) | MS-L3-CT-X2 | [LoRaWAN-Controllers/MS_L3_CT_X2](LoRaWAN-Controllers/MS_L3_CT_X2) |
 |     Parking Occupancy Sensor     | ParkNode Gen-1 | [ParkNode Gen-1](ParkNode%20Gen-1)                                               |
 
 Open a device folder to see its payload format, downlink commands and examples.
