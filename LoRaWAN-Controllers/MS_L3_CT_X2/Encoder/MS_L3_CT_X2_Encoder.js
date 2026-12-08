@@ -61,6 +61,9 @@
 //  11  trigger between min and max, relay 2, field 2
 //      {"fPort":11,"index":4,"startTime":0,"stopTime":86400,"dayData":127,"relayStatus":1,"alarmType":3,"enable":1,"min":10.5,"max":40,"condition":2,"rs485Field":2}
 //      -> 04 00 00 00 00 00 01 51 80 7F 01 03 01 00 00 04 1A 02 02 00 00 0F A0
+//  11  cyclic with steps: relay 1 10 s, relay 2 10 s, all OFF 5 s, in turn
+//      {"fPort":11,"index":3,"startTime":21600,"stopTime":64800,"dayData":127,"alarmType":4,"enable":1,"steps":[{"relays":[1],"time":10},{"relays":[2],"time":10},{"relays":[],"time":5}]}
+//      -> 03 00 00 54 60 00 00 FD 20 7F 00 04 01 01 00 00 0A 02 00 00 0A 00 00 00 05
 //  12  RS485 9600 baud, no parity
 //      {"fPort":12,"baud":9600,"parity":0}
 //      -> 25 80 00
@@ -118,14 +121,18 @@
 //                                       every day, 0 never), relayStatus (0 relay
 //                                       1, 1 relay 2, 2 both; 3..255 a bit
 //                                       mask, bit 0 relay 1 ... bit 7 relay
-//                                       8), alarmType 1..3, enable; type 2:
+//                                       8), alarmType 1..4, enable; type 2:
 //                                       onTime, offTime; type 3: condition,
 //                                       rs485Field (1..20; 101..104 analog
 //                                       channel 1..4) and threshold
 //                                       (condition 0 / 1) or min and max
 //                                       (condition 2), real values with up
 //                                       to 2 decimals; or sensorValue, a
-//                                       whole number in the older format
+//                                       whole number in the older format;
+//                                       type 4: steps, 1..9 of {"relays":
+//                                       [relays 1..8], "time": 1..86400 s},
+//                                       run one after the other (then
+//                                       relayStatus may be left out)
 //   12  RS485 baud rate and parity      baud 1200 .. 57600 (the list of the
 //                                       Maya app), pairity 0 none, 1 odd,
 //                                       2 even
@@ -136,6 +143,7 @@
 //   17  ADR                             adr 1 on, 0 off
 //   18  message type                    msgtype 1 confirmed, 0 unconfirmed
 //   19  ADR, SF and message type        adr 0..1, sf 7..12, msgtype 0..1
+//  2, 3 multicast group and FUOTA      see MULTICAST AND FUOTA below
 // Every key and value is checked before anything is sent. A JSON that does
 // not fit raises an error with the reason (the key and what is allowed):
 // an FPort that is no command port, a key that is not known, written wrong
@@ -291,7 +299,8 @@ var PORT_KEYS = {
     "10": ["Field", "slaveId", "functionCode", "Enable", "dataType", "numberOfParameters",
         "Registeraddress"],
     "11": ["index", "startTime", "stopTime", "dayData", "relayStatus", "alarmType", "enable",
-        "onTime", "offTime", "threshold", "min", "max", "sensorValue", "condition", "rs485Field"],
+        "onTime", "offTime", "threshold", "min", "max", "sensorValue", "condition", "rs485Field",
+        "steps"],
     "12": ["baud", "parity"],
     "13": ["slaveId", "functionCode", "dataType", "numberOfParameters", "Registeraddress"],
     "14": ["index"],
@@ -388,8 +397,8 @@ function requireBaud(value, with115200) {
 
 // Keys of a schedule that belong to one type only.
 var SCHEDULE_TYPE_KEYS = { "onTime": 2, "offTime": 2, "threshold": 3, "min": 3, "max": 3,
-    "sensorValue": 3, "condition": 3, "level": 3, "rs485Field": 3 };
-var SCHEDULE_TYPE_NAMES = ["", "regular", "cyclic", "trigger"];
+    "sensorValue": 3, "condition": 3, "level": 3, "rs485Field": 3, "steps": 4 };
+var SCHEDULE_TYPE_NAMES = ["", "regular", "cyclic", "trigger", "cyclic with steps"];
 
 // A key of another schedule type is refused, not dropped.
 function typeOnlyKeys(data, type) {
@@ -439,6 +448,217 @@ function scheduleInput(value) {
     return field;
 }
 
+// Type 4 (cyclic with steps): "steps", a list of 1 to 9 steps that run one
+// after the other inside the window, then again from step 1. A step is
+// {"relays": [relay numbers 1 to 8], "time": seconds 1 to 86400}: its
+// relays are ON for its time, the others OFF ([] = all OFF for that time).
+// At least one step must switch a relay. In three phase relay 1, 3, 5 and
+// 7 are the START relays of motors 1 to 4 (the STOP relays are not used).
+// 4 bytes a step: the relays as bits (bit 0 relay 1) and the seconds in 3
+// bytes. The board empties the steps that are not given and puts the
+// relays of all steps into relayStatus itself.
+function pushSteps(bytes, steps) {
+    if (!Array.isArray(steps) || steps.length < 1 || steps.length > 9) {
+        throw valueError("steps", "a list of 1 to 9 steps, e.g. [{\"relays\":[1],\"time\":10}]", steps);
+    }
+    var all = 0;
+    for (var i = 0; i < steps.length; i++) {
+        var step = steps[i];
+        var name = "steps, step " + (i + 1);
+        if (step === null || typeof step !== "object" || Array.isArray(step)) {
+            throw valueError(name, "{\"relays\":[relay numbers 1 to 8],\"time\":seconds}", step);
+        }
+        for (var k in step) {
+            if (hasKey(step, k) && k !== "relays" && k !== "time") {
+                throw new Error("\"" + k + "\" is not a key of " + name +
+                    didYouMean(k, ["relays", "time"]) + ". Keys: relays, time");
+            }
+        }
+        if (!Array.isArray(step.relays)) {
+            throw valueError(name + ": relays", "a list of relay numbers 1 to 8 ([] = all OFF)", step.relays);
+        }
+        var mask = 0;
+        for (var j = 0; j < step.relays.length; j++) {
+            var bit = 1 << (requireInt(step.relays[j], name + ": relay", 1, 8) - 1);
+            if (mask & bit) {
+                throw new Error(name + ": relay " + plainNumber(step.relays[j]) + " is in relays twice");
+            }
+            mask |= bit;
+        }
+        var seconds = requireInt(step.time, name + ": time", 1, 86400);
+        bytes.push(mask, (seconds >> 16) & 0xFF, (seconds >> 8) & 0xFF, seconds & 0xFF);
+        all |= mask;
+    }
+    if (all === 0) {
+        throw new Error("steps: at least one step must switch a relay ON (every step has relays [])");
+    }
+}
+
+// =====================================================================
+// MULTICAST AND FUOTA (FPorts 2 and 3)
+// Put a board into a multicast group, take it out, read its group, and
+// read the state of a firmware update over LoRaWAN (FUOTA):
+//   FPort 3  {"port":3,"set":"multicast","address":"01:A2:B3:C4",
+//             "networkKey":"<32 hex>","appKey":"<32 hex>"}
+//            join, 37 bytes: 08, then the address (4 bytes), the network
+//            session key (16) and the application session key (16) of
+//            the group; colons and small letters allowed; the address
+//            00000000 is no group
+//   FPort 2  {"port":2,"cmd":"multicast","mcAddr":"01A2B3C4",
+//             "mcNwkSKey":"<32 hex>","mcAppSKey":"<32 hex>"}
+//            the same 37 bytes
+//   FPort 2  {"port":2,"cmd":"multicastLeave"}    leave: 09
+//   FPort 3  {"port":3,"read":"multicast"}        the text AT+MCAST
+//   FPort 3  {"port":3,"do":"leave multicast"}    the text AT+MCAST=0
+//   FPort 3  {"port":3,"read":"fuota"}            the text AT+OTA
+//   FPort 3  {"port":3,"at":"AT+MCAST"}           one command of the
+//            group as text: AT+MCAST, AT+MC, AT+MCADDR, AT+MCNWKSKEY,
+//            AT+MCAPPSKEY (read or set) or AT+OTA (read only); its values
+//            are checked as the board checks them
+// Any other JSON on FPort 2 or 3 is refused, as on every port that is no
+// command port. The board answers the join and the leave with its status
+// uplink (FPort 2), the text commands with a text on FPort 3, NAME=value,
+// which the decoder gives as { "NAME": "value" }.
+// =====================================================================
+
+// the commands of the group and of the update state, as text on FPort 3
+var GROUP_AT = {
+    "MCAST": "AT+MCAST, AT+MCAST=0 or AT+MCAST=<address>,<network key>,<application key>" +
+        "[,<frequency Hz>,<data rate 0-15>], an address of 4 bytes and keys of 16 bytes in hex",
+    "MC": "AT+MC=0 or AT+MC=<address>,<network key>,<application key>, an address of 4 bytes and " +
+        "keys of 16 bytes in hex (AT+MC alone reads nothing)",
+    "MCADDR": "AT+MCADDR, AT+MCADDR=0 or AT+MCADDR=<address, 4 bytes in hex>",
+    "MCNWKSKEY": "AT+MCNWKSKEY or AT+MCNWKSKEY=<key, 16 bytes in hex>",
+    "MCAPPSKEY": "AT+MCAPPSKEY or AT+MCAPPSKEY=<key, 16 bytes in hex>",
+    "OTA": "AT+OTA, the state of the update (AT+OTA= is not taken by downlink)"
+};
+
+// Hex text of count bytes ("01A2B3C4", also "01:A2:B3:C4") -> bytes.
+function pushHexBytes(bytes, text, count, name) {
+    var what = count + " bytes in hex (" + (count * 2) + " hex digits)";
+    var hex = typeof text === "string" ? text.replace(/[\s:-]/g, "") : "";
+    if (!/^[0-9a-fA-F]+$/.test(hex) || hex.length !== count * 2) {
+        throw valueError(name, what, text);
+    }
+    for (var i = 0; i < count; i++) {
+        bytes.push(parseInt(hex.substr(i * 2, 2), 16));
+    }
+}
+
+// The join, 37 bytes: [08][address 4][network key 16][application key 16].
+// names: the three keys of the JSON.
+function joinBytes(data, names) {
+    var mc = [0x08];
+    pushHexBytes(mc, data[names[0]], 4, names[0]);
+    pushHexBytes(mc, data[names[1]], 16, names[1]);
+    pushHexBytes(mc, data[names[2]], 16, names[2]);
+    if (mc[1] === 0 && mc[2] === 0 && mc[3] === 0 && mc[4] === 0) {
+        throw new Error(names[0] + " 00000000 is no group");
+    }
+    return mc;
+}
+
+// value is word, in any capitals, spaces around it allowed
+function isWord(value, word) {
+    return typeof value === "string" && value.trim().toLowerCase() === word;
+}
+
+// count bytes in hex as the board reads them: two hex digits a byte, one
+// ":", "-" or space allowed between two bytes
+function isBoardHex(text, count) {
+    return new RegExp("^[0-9A-Fa-f]{2}([:\\- ]?[0-9A-Fa-f]{2}){" + (count - 1) + "}$").test(text);
+}
+
+// a group address of 4 bytes that is not 00000000
+function isGroupAddress(text) {
+    return isBoardHex(text, 4) && !/^[0:\- ]+$/.test(text);
+}
+
+// The text of "at" when it is a command of the group or the update state,
+// checked as the board checks it by downlink (else an error with the
+// form); "" for any other text: then the JSON is no command of FPort 3.
+function groupAtText(value) {
+    var m = typeof value === "string" ? /^AT\+([A-Za-z]+)(\?|=\?|=(.*))?$/i.exec(value.trim()) : null;
+    if (!m || !GROUP_AT.hasOwnProperty(m[1].toUpperCase())) {
+        return "";
+    }
+    var name = m[1].toUpperCase();
+    var set = m[3];
+    var good;
+    if (set === undefined) {
+        good = name !== "MC";
+    } else if (name === "OTA") {
+        good = false;
+    } else if (name === "MCNWKSKEY" || name === "MCAPPSKEY") {
+        good = isBoardHex(set, 16);
+    } else if (set === "0") {
+        good = true;
+    } else if (name === "MCADDR") {
+        good = isBoardHex(set, 4);
+    } else {
+        var v = set.split(",");
+        good = (v.length === 3 || (name === "MCAST" && v.length === 5)) &&
+            isGroupAddress(v[0]) && isBoardHex(v[1], 16) && isBoardHex(v[2], 16) &&
+            (v.length === 3 || (/^\d{9,10}$/.test(v[3]) && Number(v[3]) >= 100000000 &&
+                Number(v[3]) <= 1000000000 && /^\d{1,2}$/.test(v[4]) && Number(v[4]) <= 15));
+    }
+    if (!good) {
+        throw valueError("at", GROUP_AT[name], value);
+    }
+    return value.trim();
+}
+
+// The bytes of a multicast or FUOTA command on FPort 2 or 3.
+function encodeGroup(data, port) {
+    var noCommandPort = new Error("fPort " + pick(data.fPort, data.port) +
+        " is not a controller command port (5 to 15, 17 to 19)");
+    if (port === 2) {
+        if (isWord(data.cmd, "multicast")) {
+            checkKeys(data, "cmd \"multicast\"", ["cmd", "mcAddr", "mcNwkSKey", "mcAppSKey"]);
+            return joinBytes(data, ["mcAddr", "mcNwkSKey", "mcAppSKey"]);
+        }
+        if (isWord(data.cmd, "multicastleave")) {
+            checkKeys(data, "cmd \"multicastLeave\"", ["cmd"]);
+            return [0x09];
+        }
+        throw noCommandPort;
+    }
+    var verbs = ["read", "set", "do", "at"];
+    var given = [];
+    var verb = "";
+    var text = "";
+    for (var i = 0; i < verbs.length; i++) {
+        if (!hasKey(data, verbs[i])) {
+            continue;
+        }
+        given.push(verbs[i]);
+        var v = data[verbs[i]];
+        var t = verbs[i] === "read" ? (isWord(v, "multicast") ? "AT+MCAST" : (isWord(v, "fuota") ? "AT+OTA" : "")) :
+            verbs[i] === "do" ? (isWord(v, "leave multicast") ? "AT+MCAST=0" : "") :
+            verbs[i] === "set" ? (isWord(v, "multicast") ? "join" : "") : groupAtText(v);
+        if (t !== "" && verb === "") {
+            verb = verbs[i];
+            text = t;
+        }
+    }
+    if (verb === "") {
+        throw noCommandPort;
+    }
+    if (given.length > 1) {
+        throw new Error("\"" + given.join("\" and \"") + "\" cannot come together: give one of them");
+    }
+    if (text === "join") {
+        checkKeys(data, "set \"multicast\"", ["address", "networkKey", "appKey"], null, "set");
+        return joinBytes(data, ["address", "networkKey", "appKey"]);
+    }
+    checkKeys(data, verb + " \"" + data[verb].trim() + "\"", [], null, verb);
+    var bytes = [];
+    for (var c = 0; c < text.length; c++) {
+        bytes.push(text.charCodeAt(c));
+    }
+    return bytes;
+}
+
 function encodeDownlink(input) {
     var data = input ? input.data : undefined;
     if (data === null || typeof data !== "object" || Array.isArray(data)) {
@@ -446,6 +666,9 @@ function encodeDownlink(input) {
     }
     var port = portOf(data);
     var bytes = [];
+    if (port === 2 || port === 3) { // multicast and FUOTA, see encodeGroup()
+        return { fPort: port, bytes: encodeGroup(data, port) };
+    }
     if (!PORT_KEYS.hasOwnProperty(String(port))) {
         throw new Error("fPort " + pick(data.fPort, data.port) +
             " is not a controller command port (5 to 15, 17 to 19)");
@@ -518,7 +741,7 @@ function encodeDownlink(input) {
             break;
 
         case 11: // store an alarm
-            var alarmType = requireInt(data.alarmType, "alarmType", 1, 3);
+            var alarmType = requireInt(data.alarmType, "alarmType", 1, 4);
             // a key of another type is refused, not dropped
             typeOnlyKeys(data, alarmType);
             bytes.push(requireInt(data.index, "index", 0, 9));
@@ -530,9 +753,14 @@ function encodeDownlink(input) {
             }
             pushUint32(bytes, start);
             pushUint32(bytes, stop);
+            // type 4 with steps: relayStatus may be left out (0), the board
+            // sets it from the steps; without steps only the window, days
+            // and enable change and the stored steps stay
+            var withSteps = alarmType === 4 && hasKey(data, "steps");
             bytes.push(
                 requireInt(data.dayData, "dayData", 0, 127),
-                requireInt(data.relayStatus, "relayStatus", 0, 255),
+                (withSteps && !hasKey(data, "relayStatus")) ? 0 :
+                    requireInt(data.relayStatus, "relayStatus", 0, 255),
                 alarmType,
                 requireInt(data.enable, "enable", 0, 1));
             if (alarmType === 2) { // cyclic
@@ -570,6 +798,8 @@ function encodeDownlink(input) {
                     pushUint32(bytes, requireInt(data.sensorValue, "sensorValue", -2147483648, 4294967295));
                     bytes.push(condition, field);
                 }
+            } else if (withSteps) { // cyclic with steps
+                pushSteps(bytes, data.steps);
             }
             break;
 
